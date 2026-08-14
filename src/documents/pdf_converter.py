@@ -9,9 +9,18 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 logger = logging.getLogger("autoapply.documents.pdf_converter")
+
+# On macOS docx2pdf drives Word over AppleScript. With Word absent the
+# failure arrives as an AppleEvent error that can take the interpreter down
+# rather than raising, so we probe for the app before importing docx2pdf.
+_MACOS_WORD_PATHS = (
+    "/Applications/Microsoft Word.app",
+    "/Applications/Microsoft Office/Microsoft Word.app",
+)
 
 
 def convert_to_pdf(docx_path: Path, output_path: Path | None = None) -> Path:
@@ -33,14 +42,17 @@ def convert_to_pdf(docx_path: Path, output_path: Path | None = None) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Try docx2pdf first (uses Word COM on Windows, LibreOffice on Linux/Mac)
-    try:
-        from docx2pdf import convert
+    if _word_available():
+        try:
+            from docx2pdf import convert
 
-        convert(str(docx_path), str(output_path))
-        logger.info("Converted %s → %s (docx2pdf)", docx_path.name, output_path.name)
-        return output_path
-    except Exception as e:
-        logger.warning("docx2pdf failed (%s), trying LibreOffice CLI", e)
+            convert(str(docx_path), str(output_path))
+            logger.info("Converted %s → %s (docx2pdf)", docx_path.name, output_path.name)
+            return output_path
+        except Exception as e:
+            logger.warning("docx2pdf failed (%s), trying LibreOffice CLI", e)
+    else:
+        logger.info("Microsoft Word not found on macOS; using LibreOffice CLI directly")
 
     # Fall back to LibreOffice CLI
     libreoffice = _find_libreoffice()
@@ -51,6 +63,13 @@ def convert_to_pdf(docx_path: Path, output_path: Path | None = None) -> Path:
         "Could not convert to PDF. Install Microsoft Word or LibreOffice. "
         "Alternatively: pip install docx2pdf"
     )
+
+
+def _word_available() -> bool:
+    """Whether docx2pdf can safely be tried on this platform."""
+    if sys.platform != "darwin":
+        return True
+    return any(Path(p).exists() for p in _MACOS_WORD_PATHS)
 
 
 def _find_libreoffice() -> str | None:
