@@ -1086,3 +1086,35 @@ class TestLatexTemplates:
         assert pdf_path.with_suffix(".log").read_text(encoding="utf-8") == "compile log"
         first_command = run.call_args_list[0].args[0]
         assert "-no-shell-escape" in first_command
+
+    def test_compile_latex_to_pdf_tolerates_non_utf8_compiler_output(self, tmp_path):
+        tex_path = tmp_path / "resume.tex"
+        tex_path.write_text("\\documentclass{article}\n\\begin{document}Hi\\end{document}\n")
+        pdf_path = tmp_path / "resume.pdf"
+
+        # pdflatex echoes raw template bytes into its log, so a latin-1 byte
+        # in a contact line reaches the pipe. Decode the way subprocess.run
+        # would from the kwargs it was handed: without errors="replace" this
+        # raises UnicodeDecodeError before the returncode is ever inspected.
+        raw_output = b"Overfull \\hbox in contact line: John \xb7 Doe\n"
+
+        def fake_run(command, *, cwd, **kwargs):
+            Path(cwd, "main.pdf").write_bytes(b"%PDF")
+            Path(cwd, "main.log").write_bytes(raw_output)
+            decoded = raw_output.decode(
+                kwargs.get("encoding") or "utf-8",
+                errors=kwargs.get("errors") or "strict",
+            )
+            return CompletedProcess(command, 0, stdout=decoded, stderr="")
+
+        def fake_which(name):
+            return "pdflatex" if name == "pdflatex" else None
+
+        with (
+            patch("src.documents.latex_engine.shutil.which", side_effect=fake_which),
+            patch("src.documents.latex_engine.subprocess.run", side_effect=fake_run),
+        ):
+            result = compile_latex_to_pdf(tex_path, pdf_path)
+
+        assert result == pdf_path
+        assert pdf_path.exists()

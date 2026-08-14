@@ -201,3 +201,59 @@ def test_status_sync_accepts_optional_application_id() -> None:
     out_b = task_kinds.status_sync.apply(kwargs={"application_id": "x"}).get()
     assert out_a["task"] == "maintenance.status_sync"
     assert out_b["task"] == "maintenance.status_sync"
+
+
+# ---- materials.generate: template renderer decides the output format ----
+
+
+class _Manifest:
+    def __init__(self, renderer: str) -> None:
+        self.renderer = renderer
+
+
+class _Package:
+    def __init__(self, renderer: str) -> None:
+        self.manifest = _Manifest(renderer)
+
+
+def _stub_loader(monkeypatch: pytest.MonkeyPatch, result: Any) -> list[tuple[str, str]]:
+    """Point load_template_package at a stub; return the recorded calls.
+
+    ``result`` is either a renderer name or an exception to raise.
+    """
+    calls: list[tuple[str, str]] = []
+
+    def load(doc_type: str, template_id: str) -> _Package:
+        calls.append((doc_type, template_id))
+        if isinstance(result, Exception):
+            raise result
+        return _Package(result)
+
+    monkeypatch.setattr("src.documents.templates.load_template_package", load)
+    return calls
+
+
+def test_material_format_latex_template_renders_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_loader(monkeypatch, "latex")
+    assert task_kinds._material_format("resume", "some_latex_template") == "pdf"
+    assert calls == [("resume", "some_latex_template")]
+
+
+def test_material_format_docx_template_renders_docx(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_loader(monkeypatch, "docx")
+    assert task_kinds._material_format("cover_letter", "some_docx_template") == "docx"
+
+
+def test_material_format_without_template_id_does_not_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _stub_loader(monkeypatch, "latex")
+    assert task_kinds._material_format("resume", None) == "docx"
+    assert calls == []
+
+
+def test_material_format_falls_back_when_template_cannot_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_loader(monkeypatch, FileNotFoundError("template package is gone"))
+    assert task_kinds._material_format("resume", "broken_template") == "docx"
